@@ -1,0 +1,18 @@
+
+services:
+  open-route:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: open-route
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./routes.db:/app/routes.db
+    restart: unless-stopped
+    networks:
+      - docker-net
+
+networks:
+  docker-net:
+    driver: bridge
