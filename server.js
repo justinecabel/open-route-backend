@@ -11,6 +11,18 @@ const port = process.env.PORT || 3001;
 const DB_PATH = './routes.db';
 const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
+function safeJsonParse(value, fallback) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 const db = new sqlite.Database(DB_PATH, (err) => {
   if (err) console.error('DB Error:', err);
 });
@@ -31,30 +43,37 @@ db.serialize(() => {
 });
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/routes', (req, res) => {
   db.all("SELECT * FROM routes ORDER BY score DESC", (err, rows) => {
     if (err) return res.status(500).json({ error: err.message });
     res.json(rows.map(row => ({
       ...row,
-      waypoints: JSON.parse(row.waypoints || '[]'),
-      path: JSON.parse(row.path || '[]')
+      waypoints: safeJsonParse(row.waypoints || '[]', []),
+      path: safeJsonParse(row.path || '[]', [])
     })));
   });
 });
 
 app.post('/api/routes', (req, res) => {
   const r = req.body;
+  if (!r || !isNonEmptyString(r.id) || !isNonEmptyString(r.name)) {
+    return res.status(400).json({ error: 'id and name are required.' });
+  }
+  if (!Array.isArray(r.waypoints) || !Array.isArray(r.path)) {
+    return res.status(400).json({ error: 'waypoints and path must be arrays.' });
+  }
   const sql = `INSERT INTO routes (id, name, author, waypoints, path, color, score, votes, createdAt, lastRefinedAt) 
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET 
-               name=excluded.name, author=excluded.author, waypoints=excluded.waypoints, path=excluded.path, lastRefinedAt=excluded.lastRefinedAt`;
+               name=excluded.name, author=excluded.author, waypoints=excluded.waypoints, path=excluded.path, color=excluded.color, lastRefinedAt=excluded.lastRefinedAt`;
   
+  const createdAt = Number.isFinite(r.createdAt) ? r.createdAt : Date.now();
   const params = [
     r.id, r.name, r.author, 
     JSON.stringify(r.waypoints), JSON.stringify(r.path), 
-    r.color, r.score || 0, r.votes || 0, r.createdAt, Date.now()
+    r.color, r.score || 0, r.votes || 0, createdAt, Date.now()
   ];
 
   db.run(sql, params, function(err) {
@@ -66,16 +85,32 @@ app.post('/api/routes', (req, res) => {
 app.patch('/api/routes/:id/vote', (req, res) => {
   const { id } = req.params;
   const { delta } = req.body;
+  if (delta !== 1 && delta !== -1) {
+    return res.status(400).json({ error: 'delta must be 1 or -1.' });
+  }
   db.run("UPDATE routes SET score = score + ?, votes = votes + 1 WHERE id = ?", [delta, id], function(err) {
     if (err) return res.status(500).json({ error: err.message });
+    if (this.changes === 0) return res.status(404).json({ error: 'Route not found.' });
     db.get("SELECT * FROM routes WHERE id = ?", [id], (err, row) => {
-      res.json({ ...row, waypoints: JSON.parse(row.waypoints), path: JSON.parse(row.path) });
+      if (err) return res.status(500).json({ error: err.message });
+      if (!row) return res.status(404).json({ error: 'Route not found.' });
+      res.json({
+        ...row,
+        waypoints: safeJsonParse(row.waypoints || '[]', []),
+        path: safeJsonParse(row.path || '[]', [])
+      });
     });
   });
 });
 
 app.post('/api/analyze', async (req, res) => {
   const { routeName } = req.body;
+  if (!isNonEmptyString(routeName)) {
+    return res.status(400).json({ error: 'routeName is required.' });
+  }
+  if (!process.env.API_KEY) {
+    return res.status(500).json({ error: 'Missing API_KEY.' });
+  }
   try {
     const response = await ai.models.generateContent({
       model: "gemini-3-flash-preview",
@@ -93,7 +128,11 @@ app.post('/api/analyze', async (req, res) => {
         }
       }
     });
-    res.json(JSON.parse(response.text.trim()));
+    const payload = safeJsonParse((response.text || '').trim(), null);
+    if (!payload) {
+      return res.status(502).json({ guide: "Analysis failed.", landmarks: [], tips: [] });
+    }
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ guide: "Analysis failed.", landmarks: [], tips: [] });
   }

@@ -2,7 +2,7 @@ FROM node:lts-alpine3.22
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm install
+RUN npm ci --omit=dev
 
 COPY . .
 
