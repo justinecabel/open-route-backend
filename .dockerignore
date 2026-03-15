@@ -1,4 +1,4 @@
 node_modules
 .env
-routes.db
-.git
+npm-debug.log
+.DS_Store
